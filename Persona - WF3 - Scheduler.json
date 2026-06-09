@@ -1,0 +1,105 @@
+{
+  "name": "Persona - WF3 - Scheduler",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 * * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "9d314159-0790-4887-bf83-7453a7a09b7f",
+      "name": "Every Hour"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Find users due now\n// Runs hourly. Compares each user's HH:MM schedule against the\n// current hour. Returns the users whose newsletter is due.\n// (Hour granularity keeps the demo simple; switch to */15 for\n//  finer control.)\n// ============================================================\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nlet db = { users: {} };\ntry { if (fs.existsSync(path)) db = JSON.parse(fs.readFileSync(path,'utf8')); } catch(e){}\n\nconst now = new Date();\nconst currentHour = now.getHours();\n\nconst due = Object.entries(db.users)\n  .filter(([u,v]) => v.email && (v.interests||[]).length && v.schedule)\n  .filter(([u,v]) => {\n    const h = parseInt(String(v.schedule).split(':')[0], 10);\n    return h === currentHour;\n  })\n  .map(([u,v]) => ({ username: u }));\n\nif (!due.length) return [];\nreturn due.map(d => ({ json: d }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "id": "05d0f7f6-2147-4357-9f80-2ba1c97471e9",
+      "name": "Find Due Users"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "HTdR3t2eLkI5MVBRQACkr",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/HTdR3t2eLkI5MVBRQACkr"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "targetUser": "={{ $json.username }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        512,
+        0
+      ],
+      "id": "51813765-376d-4e0b-b537-3a17a034673c",
+      "name": "Run Newsletter (WF2)"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every Hour": {
+      "main": [
+        [
+          {
+            "node": "Find Due Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Due Users": {
+      "main": [
+        [
+          {
+            "node": "Run Newsletter (WF2)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "c3c80ea2-fb40-4eab-92f0-36ac933fdfb5",
+  "meta": {
+    "instanceId": "c01e974ba8591ab1c404a29dbdcc4be82e269ea922677651956452cac2555b5b"
+  },
+  "id": "3EtJGNdT_1jz2h8awYtiD",
+  "tags": []
+}

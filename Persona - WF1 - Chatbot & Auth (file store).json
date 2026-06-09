@@ -1,0 +1,657 @@
+{
+  "name": "Persona - WF1 - Chatbot & Auth (file store)",
+  "nodes": [
+    {
+      "parameters": {
+        "public": true,
+        "options": {
+          "responseMode": "lastNode"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1344,
+        400
+      ],
+      "id": "05c88ae9-4f67-4f7a-a7bb-3f27651f85d5",
+      "name": "Chat Trigger",
+      "webhookId": "persona-chat-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Load DB from shared file\n// Reads /data/persona_users.json (shared by WF1/WF2/WF3/WF4).\n// Creates the file structure in memory if it doesn't exist yet.\n// We use fs directly so every workflow reads the SAME source.\n// ============================================================\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\n\nlet db = { users: {}, sessions: {} };\ntry {\n  if (fs.existsSync(path)) {\n    db = JSON.parse(fs.readFileSync(path, 'utf8'));\n    if (!db.users) db.users = {};\n    if (!db.sessions) db.sessions = {};\n  }\n} catch (e) {\n  db = { users: {}, sessions: {} };\n}\n\nconst sessionId = $('Chat Trigger').first().json.sessionId || 'no-session';\nconst rawMessage = $('Chat Trigger').first().json.chatInput || '';\n\nconst now = Date.now();\nconst session = db.sessions[sessionId];\nconst isAuthenticated = !!(session && session.expiresAt > now);\nconst currentUser = isAuthenticated ? session.username : null;\n\nreturn [{\n  json: {\n    sessionId,\n    rawMessage,\n    isAuthenticated,\n    currentUser,\n    role: isAuthenticated ? (db.users[currentUser]?.role || 'user') : 'anonymous',\n    _db: db\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        400
+      ],
+      "id": "fabed112-dfec-456e-a938-fe47db0edd8e",
+      "name": "Load DB"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Message de l'utilisateur: {{ $json.rawMessage }}\n\nContexte: l'utilisateur est {{ $json.isAuthenticated ? 'AUTHENTIFIE (username: ' + $json.currentUser + ')' : 'NON authentifie' }}.",
+        "options": {
+          "systemMessage": "Tu es le routeur d'intentions du chatbot Persona, un agregateur de news personnalise.\n\nTon SEUL role est de classifier le message dans EXACTEMENT une intention et de renvoyer un JSON strict (rien d'autre, pas de markdown):\n\n{ \"intent\": \"<valeur>\", \"params\": { ... } }\n\nIntentions:\n- \"register\"      params: { username, password }\n- \"login\"         params: { username, password }\n- \"set_interests\" params: { interests: [\"...\"] }\n- \"set_email\"     params: { email }\n- \"set_schedule\"  params: { schedule: \"HH:MM\" }\n- \"unsubscribe\"   params: {}\n- \"request_newsletter\" params: {}\n- \"status\"        params: {}\n- \"help\"          params: {}\n\nRegles:\n- Si incertain -> intent \"help\".\n- N'invente JAMAIS username/password: extrais-les seulement si presents.\n- Reponds UNIQUEMENT le JSON."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        -880,
+        400
+      ],
+      "id": "bc49dfc2-742a-48ef-8d06-a6371807ea76",
+      "name": "Intent Router (Gemini)"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        624
+      ],
+      "id": "79f7a24f-838a-427f-b37c-6b22aa7aa6c0",
+      "name": "Gemini Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "9VZLvNRrLnRpeqT9",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Parse + Access Control\n// ============================================================\nconst ctx = $('Load DB').first().json;\nlet llmText = $json.output || $json.text || '';\nllmText = llmText.replace(/```json/gi, '').replace(/```/g, '').trim();\n\nlet parsed;\ntry { parsed = JSON.parse(llmText); } catch (e) { parsed = { intent: 'help', params: {} }; }\n\nconst intent = parsed.intent || 'help';\nconst params = parsed.params || {};\nconst publicIntents = ['register', 'login', 'help'];\n\nif (!publicIntents.includes(intent) && !ctx.isAuthenticated) {\n  return [{ json: { route: 'help', reply: \"Tu dois etre connecte. Tape: login <pseudo> <motdepasse> (ou register pour creer un compte).\", _db: ctx._db, sessionId: ctx.sessionId, currentUser: ctx.currentUser } }];\n}\n\nreturn [{ json: { route: intent, params, _db: ctx._db, sessionId: ctx.sessionId, currentUser: ctx.currentUser, isAuthenticated: ctx.isAuthenticated } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -624,
+        400
+      ],
+      "id": "5ff10f3b-ca04-40c1-b108-b9a1d0db8c18",
+      "name": "Parse + Access Control"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "register",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "login",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "set_interests",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "set_email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "set_schedule",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "unsubscribe",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "set_interests",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "request_newsletter",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        -368,
+        400
+      ],
+      "id": "0fb50dcb-c4ff-41b0-bdac-20c2c23af00d",
+      "name": "Route Intent"
+    },
+    {
+      "parameters": {
+        "jsCode": "// REGISTER: salted+hashed password, persisted to file.\nconst crypto = require('crypto');\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nconst d = $json;\nconst db = d._db;\nconst { username, password } = d.params || {};\nif (!username || !password) return [{ json: { reply: \"Pour creer un compte: register <pseudo> <motdepasse>\" } }];\nif (db.users[username]) return [{ json: { reply: \"Ce pseudo existe deja.\" } }];\nconst salt = crypto.randomBytes(16).toString('hex');\nconst passHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');\ndb.users[username] = { passHash, salt, email: null, interests: [], schedule: null, role: 'user', unsubToken: crypto.randomBytes(16).toString('hex'), createdAt: new Date().toISOString() };\nfs.writeFileSync(path, JSON.stringify(db, null, 2));\nreturn [{ json: { reply: `Compte cree pour ${username}. Connecte-toi: login ${username} <motdepasse>` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "a2d5c30e-aed0-4a3d-a38b-a65eaa26855d",
+      "name": "Register"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LOGIN: verify hash, create session, persist.\nconst crypto = require('crypto');\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nconst d = $json;\nconst db = d._db;\nconst { username, password } = d.params || {};\nconst sessionId = d.sessionId;\nconst genericError = { json: { reply: \"Identifiants invalides.\" } };\nif (!username || !password) return [{ json: { reply: \"Pour te connecter: login <pseudo> <motdepasse>\" } }];\nconst user = db.users[username];\nif (!user) return [genericError];\nconst testHash = crypto.pbkdf2Sync(password, user.salt, 100000, 64, 'sha512').toString('hex');\nconst ok = testHash.length === user.passHash.length && crypto.timingSafeEqual(Buffer.from(testHash), Buffer.from(user.passHash));\nif (!ok) return [genericError];\ndb.sessions[sessionId] = { username, expiresAt: Date.now() + 2*60*60*1000 };\nfs.writeFileSync(path, JSON.stringify(db, null, 2));\nreturn [{ json: { reply: `Connecte en tant que ${username}. Commandes: set interests, set email, set schedule, status, newsletter, unsubscribe.` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "id": "3162cbde-bde9-42c4-a5c8-8ae50d3ee3be",
+      "name": "Login"
+    },
+    {
+      "parameters": {
+        "jsCode": "// SET INTERESTS (auth enforced upstream). Writes own record only.\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nconst d = $json;\nconst db = d._db;\nconst user = db.users[d.currentUser];\nconst interests = (d.params && d.params.interests) || [];\nif (!interests.length) return [{ json: { reply: \"Donne tes interets, ex: 'interets: IA, espace, economie'.\" } }];\nuser.interests = interests;\nfs.writeFileSync(path, JSON.stringify(db, null, 2));\nreturn [{ json: { reply: `Interets enregistres: ${interests.join(', ')}.` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        320
+      ],
+      "id": "d4ccdc38-0a5a-4cb4-8fae-f9ad5ac42f31",
+      "name": "Set Interests"
+    },
+    {
+      "parameters": {
+        "jsCode": "// SET EMAIL (RGPD: explicit user action).\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nconst d = $json;\nconst db = d._db;\nconst user = db.users[d.currentUser];\nconst email = (d.params && d.params.email) || '';\nif (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) return [{ json: { reply: \"Email invalide.\" } }];\nuser.email = email;\nfs.writeFileSync(path, JSON.stringify(db, null, 2));\nreturn [{ json: { reply: `Email enregistre: ${email}. (Desinscription possible a tout moment via 'unsubscribe'.)` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        480
+      ],
+      "id": "ccf0778e-9e7c-4919-acf2-4a72852314c8",
+      "name": "Set Email"
+    },
+    {
+      "parameters": {
+        "jsCode": "// SET SCHEDULE (HH:MM).\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nconst d = $json;\nconst db = d._db;\nconst user = db.users[d.currentUser];\nconst schedule = (d.params && d.params.schedule) || '';\nif (!/^([01]?\\d|2[0-3]):[0-5]\\d$/.test(schedule)) return [{ json: { reply: \"Heure invalide. Format HH:MM, ex 08:30.\" } }];\nuser.schedule = schedule;\nfs.writeFileSync(path, JSON.stringify(db, null, 2));\nreturn [{ json: { reply: `Newsletter programmee a ${schedule}.` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        640
+      ],
+      "id": "17ea663a-72a0-4703-9ccf-5d51d3ecbda4",
+      "name": "Set Schedule"
+    },
+    {
+      "parameters": {
+        "jsCode": "// UNSUBSCRIBE (RGPD erasure).\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nconst d = $json;\nconst db = d._db;\nconst username = d.currentUser;\ndelete db.users[username];\nfor (const sid of Object.keys(db.sessions)) { if (db.sessions[sid].username === username) delete db.sessions[sid]; }\nfs.writeFileSync(path, JSON.stringify(db, null, 2));\nreturn [{ json: { reply: \"Tes donnees ont ete supprimees. Tu es desinscrit.\" } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        800
+      ],
+      "id": "b971e0d4-5f6f-496c-98bf-e2bd10d11d43",
+      "name": "Unsubscribe"
+    },
+    {
+      "parameters": {
+        "jsCode": "// STATUS (own config only).\nconst d = $json;\nconst u = d._db.users[d.currentUser];\nreturn [{ json: { reply: `Ta config:\\n- email: ${u.email||'non defini'}\\n- interets: ${(u.interests||[]).join(', ')||'aucun'}\\n- heure: ${u.schedule||'non definie'}` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        960
+      ],
+      "id": "5934631e-b6e3-497a-9842-c67b30c8d0ae",
+      "name": "Status"
+    },
+    {
+      "parameters": {
+        "jsCode": "// HELP / FALLBACK (also surfaces 'denied' messages).\nconst d = $json;\nif (d.reply) return [{ json: { reply: d.reply } }];\nreturn [{ json: { reply: \"Commandes Persona:\\n- register <pseudo> <mdp>\\n- login <pseudo> <mdp>\\n- interets: IA, espace...\\n- mon email est x@y.com\\n- newsletter a 08:30\\n- status\\n- newsletter (envoi immediat)\\n- unsubscribe\" } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1120
+      ],
+      "id": "9a0cecd0-6039-477c-aaa7-72a2a70adadd",
+      "name": "Help / Fallback"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "HTdR3t2eLkI5MVBRQACkr"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "targetUser": "={{ $json.currentUser }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        1280
+      ],
+      "id": "c300740f-ebf4-4103-b0f6-e6fbcdfbf42d",
+      "name": "Trigger Newsletter Now (WF2)"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { output: $json.reply || ($json.status ? 'Newsletter envoyee !' : '...') } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        608
+      ],
+      "id": "9ded561b-437e-4640-95bb-f11e53fc45e5",
+      "name": "Reply"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Chat Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load DB": {
+      "main": [
+        [
+          {
+            "node": "Intent Router (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Intent Router (Gemini)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intent Router (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Parse + Access Control",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + Access Control": {
+      "main": [
+        [
+          {
+            "node": "Route Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Intent": {
+      "main": [
+        [
+          {
+            "node": "Register",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Login",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set Interests",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set Schedule",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unsubscribe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [
+          {
+            "node": "Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trigger Newsletter Now (WF2)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Help / Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Login": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Interests": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Email": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Schedule": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unsubscribe": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Newsletter Now (WF2)": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Help / Fallback": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "4e503c78-f521-4cef-9cdc-d76c78973807",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "c01e974ba8591ab1c404a29dbdcc4be82e269ea922677651956452cac2555b5b"
+  },
+  "id": "F78HBmP9t90Qp0C8J8lS-",
+  "tags": []
+}

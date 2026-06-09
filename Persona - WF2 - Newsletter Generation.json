@@ -1,0 +1,396 @@
+{
+  "name": "Persona - WF2 - Newsletter Generation",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "targetUser"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -720,
+        160
+      ],
+      "id": "02e6eaea-7004-41ec-884d-ed79859439e9",
+      "name": "When Executed (from WF1/WF3)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Load target users\n// If targetUser is provided -> single user (immediate send).\n// If empty -> ALL users with email+interests (scheduled batch).\n// ============================================================\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nlet db = { users: {}, sessions: {} };\ntry { if (fs.existsSync(path)) db = JSON.parse(fs.readFileSync(path,'utf8')); } catch(e){}\n\nconst target = ($json.targetUser || '').trim();\nlet selected = [];\nif (target && db.users[target]) {\n  selected = [{ username: target, ...db.users[target] }];\n} else if (!target) {\n  selected = Object.entries(db.users)\n    .filter(([u,v]) => v.email && (v.interests||[]).length)\n    .map(([u,v]) => ({ username: u, ...v }));\n}\n// Only keep users with an email + at least one interest\nselected = selected.filter(u => u.email && (u.interests||[]).length);\nreturn selected.map(u => ({ json: u }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -496,
+        160
+      ],
+      "id": "84d3a49b-c15c-4a71-8274-678847bd2789",
+      "name": "Select Users"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -256,
+        160
+      ],
+      "id": "3c32ec35-7cc6-4fc3-91b4-0140c49ba057",
+      "name": "Loop Over Users"
+    },
+    {
+      "parameters": {
+        "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "b6251b54-f9bf-4215-b881-35ba531916ce",
+      "name": "RSS - BBC"
+    },
+    {
+      "parameters": {
+        "url": "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        160
+      ],
+      "id": "4f431ea2-236a-4d1d-a046-476756a1109e",
+      "name": "RSS - NYTimes"
+    },
+    {
+      "parameters": {
+        "url": "https://www.theguardian.com/world/rss",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        320
+      ],
+      "id": "4cede6e5-4c8f-4c16-a709-e53115f468f8",
+      "name": "RSS - Guardian"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Aggregate & dedupe news from the 3 sources\n// Collects items from all incoming RSS nodes into one list.\n// ============================================================\nconst sources = ['RSS - BBC', 'RSS - NYTimes', 'RSS - Guardian'];\nlet all = [];\nfor (const s of sources) {\n  try {\n    const items = $(s).all();\n    for (const it of items) {\n      const j = it.json;\n      all.push({ title: j.title || '', link: j.link || '', snippet: (j.contentSnippet || j.content || '').slice(0, 300), source: s.replace('RSS - ','') });\n    }\n  } catch(e) {}\n}\n// dedupe by link\nconst seen = new Set();\nall = all.filter(a => { if (!a.link || seen.has(a.link)) return false; seen.add(a.link); return true; });\n// cap to keep token usage low\nall = all.slice(0, 40);\n\n// carry the current user from the loop\nconst user = $('Loop Over Users').item.json;\nreturn [{ json: { user, stories: all } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        160
+      ],
+      "id": "1376e4e5-321e-4f92-8190-4415c9794061",
+      "name": "Aggregate News"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Tu es l'editeur de la newsletter personnalisee de l'utilisateur.\n\nCenters d'interet de l'utilisateur: {{ JSON.stringify($json.user.interests) }}\n\nVoici une liste d'articles candidats (titre, lien, extrait, source):\n{{ JSON.stringify($json.stories) }}\n\nSelectionne les 3 a 5 articles LES PLUS pertinents pour ces centres d'interet. Pour chacun, ecris un resume de 2 phrases en francais, neutre et factuel.\n\nReponds UNIQUEMENT avec un JSON strict (pas de markdown):\n{\n  \"items\": [\n    { \"title\": \"...\", \"link\": \"...\", \"summary\": \"...\", \"source\": \"...\" }\n  ]\n}\nSi aucun article n'est pertinent, renvoie { \"items\": [] }.",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        528,
+        160
+      ],
+      "id": "7e8debe9-a644-4dd9-bee3-87ce19124711",
+      "name": "Curate & Summarize (Gemini)"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        528,
+        384
+      ],
+      "id": "122380df-8406-420e-8cd5-40bcdd72aa17",
+      "name": "Gemini Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "9VZLvNRrLnRpeqT9",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Build HTML email\n// Parses the LLM JSON, builds an HTML newsletter with an\n// unsubscribe link (RGPD). Skips sending if no items.\n// ============================================================\nconst user = $('Aggregate News').item.json.user;\nlet txt = $json.output || $json.text || '';\ntxt = txt.replace(/```json/gi,'').replace(/```/g,'').trim();\nlet parsed; try { parsed = JSON.parse(txt); } catch(e){ parsed = { items: [] }; }\nconst items = parsed.items || [];\n\nif (!items.length) {\n  return [{ json: { skip: true, email: user.email } }];\n}\n\n// IMPORTANT: replace with your real webhook base URL for WF4\nconst unsubBase = 'http://localhost:5678/webhook-test/persona-unsubscribe';\nconst unsubLink = `${unsubBase}?user=${encodeURIComponent(user.username)}&token=${encodeURIComponent(user.unsubToken||'')}`;\n\nconst rows = items.map(i => `\n  <div style=\"margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid #eee;\">\n    <a href=\"${i.link}\" style=\"font-size:17px;font-weight:bold;color:#1a4fff;text-decoration:none;\">${i.title}</a>\n    <div style=\"color:#888;font-size:12px;margin:4px 0;\">${i.source||''}</div>\n    <div style=\"color:#333;font-size:14px;line-height:1.5;\">${i.summary}</div>\n  </div>`).join('');\n\nconst html = `<!DOCTYPE html><html><body style=\"font-family:Arial,sans-serif;background:#f6f7fb;padding:24px;\">\n  <div style=\"max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:28px;\">\n    <h1 style=\"color:#1a4fff;\">Persona</h1>\n    <p style=\"color:#666;\">Ta selection du jour, ${user.username} — themes: ${(user.interests||[]).join(', ')}</p>\n    ${rows}\n    <p style=\"font-size:11px;color:#aaa;margin-top:24px;\">Tu recois cet email car tu t'es inscrit a Persona. <a href=\"${unsubLink}\">Se desinscrire</a>.</p>\n  </div></body></html>`;\n\nreturn [{ json: { skip: false, email: user.email, subject: `Persona - ta newsletter (${items.length} stories)`, html } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        160
+      ],
+      "id": "51d81960-4a4b-4c45-a00e-71562f5a9fed",
+      "name": "Build HTML"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        160
+      ],
+      "id": "a2856dcf-faab-446c-a7f6-9ed4d9ee1645",
+      "name": "Has Content?"
+    },
+    {
+      "parameters": {
+        "fromEmail": "omorellavergne@gmail.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1312,
+        64
+      ],
+      "id": "563d436e-1211-41c0-8396-767095252c38",
+      "name": "Send Email (SMTP)",
+      "webhookId": "27de0b73-3e1b-4147-9d2d-07f9bb0e25e6",
+      "credentials": {
+        "smtp": {
+          "id": "ikPEGLMhkh8HZOiV",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status: true, sentTo: $json.email } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        64
+      ],
+      "id": "028db26f-42b2-4165-83fe-8f999978c2ea",
+      "name": "Done"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When Executed (from WF1/WF3)": {
+      "main": [
+        [
+          {
+            "node": "Select Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Users": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Users": {
+      "main": [
+        [],
+        [
+          {
+            "node": "RSS - BBC",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS - NYTimes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS - Guardian",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS - BBC": {
+      "main": [
+        [
+          {
+            "node": "Aggregate News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS - NYTimes": {
+      "main": [
+        [
+          {
+            "node": "Aggregate News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS - Guardian": {
+      "main": [
+        [
+          {
+            "node": "Aggregate News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate News": {
+      "main": [
+        [
+          {
+            "node": "Curate & Summarize (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Curate & Summarize (Gemini)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Curate & Summarize (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Build HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML": {
+      "main": [
+        [
+          {
+            "node": "Has Content?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Content?": {
+      "main": [
+        [
+          {
+            "node": "Send Email (SMTP)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email (SMTP)": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Done": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "7d908ac3-cead-4565-81ae-47422d64e548",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "c01e974ba8591ab1c404a29dbdcc4be82e269ea922677651956452cac2555b5b"
+  },
+  "id": "HTdR3t2eLkI5MVBRQACkr",
+  "tags": []
+}

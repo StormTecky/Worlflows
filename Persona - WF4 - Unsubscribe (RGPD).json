@@ -1,0 +1,95 @@
+{
+  "name": "Persona - WF4 - Unsubscribe (RGPD)",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "persona-unsubscribe",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "18401f92-22f8-495a-8716-6016e4dccb50",
+      "name": "Unsubscribe Webhook",
+      "webhookId": "persona-unsubscribe"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Verify token & erase\n// One-click unsubscribe via signed-ish token. The link in the\n// newsletter carries ?user=&token=. We only erase if the token\n// matches the stored unsubToken -> prevents a malicious actor\n// from unsubscribing someone else just by guessing a username.\n// ============================================================\nconst fs = require('fs');\nconst path = '/data/persona_users.json';\nlet db = { users: {}, sessions: {} };\ntry { if (fs.existsSync(path)) db = JSON.parse(fs.readFileSync(path,'utf8')); } catch(e){}\n\nconst q = $json.query || {};\nconst username = q.user;\nconst token = q.token;\n\nlet ok = false;\nif (username && db.users[username] && db.users[username].unsubToken && token === db.users[username].unsubToken) {\n  delete db.users[username];\n  for (const sid of Object.keys(db.sessions)) { if (db.sessions[sid].username === username) delete db.sessions[sid]; }\n  fs.writeFileSync(path, JSON.stringify(db, null, 2));\n  ok = true;\n}\n\nconst body = ok\n  ? '<html><body style=\"font-family:Arial;text-align:center;padding:60px;\"><h2>Desinscription confirmee</h2><p>Toutes tes donnees Persona ont ete supprimees.</p></body></html>'\n  : '<html><body style=\"font-family:Arial;text-align:center;padding:60px;\"><h2>Lien invalide</h2><p>Ce lien de desinscription est invalide ou a deja ete utilise.</p></body></html>';\n\nreturn [{ json: { body } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "id": "51d76824-59eb-4df8-a22d-2bb8ee31d048",
+      "name": "Verify & Erase"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        512,
+        0
+      ],
+      "id": "e43d9905-f605-47cc-8b7a-b8f8cf989247",
+      "name": "Respond"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Unsubscribe Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify & Erase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify & Erase": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "c430251a-cca8-4a28-9f6e-28bacde879ad",
+  "meta": {
+    "instanceId": "c01e974ba8591ab1c404a29dbdcc4be82e269ea922677651956452cac2555b5b"
+  },
+  "id": "9l5oiDB1aZWK_Fu2DfaY_",
+  "tags": []
+}
